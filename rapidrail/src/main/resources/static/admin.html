@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <title>RapidRail - Admin Console</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/style.css">
+    <style>
+        .sidebar {
+            width: 250px;
+            background: #0f172a;
+            min-height: 100vh;
+            padding: 20px;
+            color: white;
+            position: fixed;
+        }
+
+        .main {
+            margin-left: 250px;
+            padding: 40px;
+        }
+
+        .nav-link {
+            color: #94a3b8;
+            padding: 10px;
+            display: block;
+            text-decoration: none;
+            border-radius: 6px;
+            margin-bottom: 5px;
+            cursor: pointer;
+        }
+
+        .nav-link:hover,
+        .nav-link.active {
+            background: #1e293b;
+            color: white;
+        }
+
+        .nav-link.active {
+            border-left: 3px solid #2563eb;
+        }
+
+        /* SECURITY OVERLAY */
+        #securityOverlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(15, 23, 42, 0.98);
+            /* Dark Blue bg */
+            z-index: 9999;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="securityOverlay">
+        <div class="card-custom text-center" style="width: 350px;">
+            <h2 class="mb-4">🔒 Admin Access</h2>
+            <p class="text-muted small">ENTER SECURITY PIN</p>
+            <input type="password" id="adminPin" class="form-control text-center text-lg mb-3" placeholder="****"
+                style="letter-spacing: 5px; font-size: 24px;">
+            <button onclick="checkPin()" class="btn btn-primary w-100">Unlock System</button>
+            <p id="pinError" class="text-danger mt-3 small fw-bold" style="display: none;">ACCESS DENIED</p>
+            <a href="index.html" class="mt-3 d-block text-muted small">Return to Home</a>
+        </div>
+    </div>
+
+    <div id="adminContent" style="filter: blur(5px);">
+
+        <div class="sidebar">
+            <h4 class="fw-bold mb-4 text-white">🛡️ Admin Panel</h4>
+            <nav>
+                <a id="link-validate" onclick="showSection('validate')" class="nav-link active">🔍 Ticket Validator</a>
+                <a id="link-stations" onclick="showSection('stations')" class="nav-link">🚉 Manage Stations</a>
+                <a href="index.html" class="nav-link text-danger mt-5">← Logout</a>
+            </nav>
+        </div>
+
+        <div class="main">
+            <div id="validateSection">
+                <h2 class="mb-4 fw-bold">Ticket Validator</h2>
+                <div class="card-custom" style="max-width: 600px;">
+                    <label class="form-label text-muted fw-bold small">SCAN OR ENTER TICKET ID</label>
+                    <div class="input-group">
+                        <input type="text" id="ticketIdInput" class="form-control" placeholder="Paste ID here..."
+                            style="padding-left: 20px;">
+                        <button onclick="checkTicket()" class="btn btn-primary px-4">Check Status</button>
+                    </div>
+                    <div id="resultBox" class="alert d-none mt-4 rounded-4 shadow-sm">
+                        <h4 id="statusTitle" class="alert-heading fw-bold"></h4>
+                        <p id="statusMsg" class="mb-0 fs-5"></p>
+                    </div>
+                </div>
+            </div>
+
+            <div id="stationsSection" class="d-none">
+                <h2 class="mb-4 fw-bold">Manage Stations</h2>
+                <div class="card-custom" style="max-width: 600px;">
+                    <form onsubmit="addStation(event)">
+                        <div class="mb-4">
+                            <label class="form-label text-muted fw-bold small">STATION NAME</label>
+                            <input type="text" id="stName" class="form-control" placeholder="e.g. Goregaon" required>
+                        </div>
+                        <div class="mb-4">
+                            <label class="form-label text-muted fw-bold small">DISTANCE (KM)</label>
+                            <input type="number" step="0.1" id="stDist" class="form-control" placeholder="e.g. 26.5"
+                                required>
+                        </div>
+                        <button type="submit" class="btn btn-success w-100 py-3">Add Station to Database</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- SECURITY LOGIC ---
+        function checkPin() {
+            const pin = document.getElementById("adminPin").value;
+            // HARDCODED PIN: 1234 (For Demo)
+            if (pin === "1234") {
+                // Unlock
+                document.getElementById("securityOverlay").style.display = "none"; // Remove lock screen
+                document.getElementById("adminContent").style.filter = "none"; // Remove blur
+            } else {
+                // Error
+                document.getElementById("pinError").style.display = "block";
+                document.getElementById("adminPin").value = "";
+            }
+        }
+
+        // Allow pressing "Enter" to unlock
+        document.getElementById("adminPin").addEventListener("keypress", function (event) {
+            if (event.key === "Enter") checkPin();
+        });
+
+        // --- ADMIN APP LOGIC ---
+        function showSection(id) {
+            document.getElementById('validateSection').classList.add('d-none');
+            document.getElementById('stationsSection').classList.add('d-none');
+            document.getElementById('link-validate').classList.remove('active');
+            document.getElementById('link-stations').classList.remove('active');
+
+            document.getElementById(id + 'Section').classList.remove('d-none');
+            document.getElementById('link-' + id).classList.add('active');
+        }
+
+        const API_URL = "http://localhost:8080/api";
+
+        async function checkTicket() {
+            const id = document.getElementById("ticketIdInput").value.trim();
+            const resultBox = document.getElementById("resultBox");
+            if (!id) return;
+
+            try {
+                const res = await fetch(`${API_URL}/tickets/validate/${id}`);
+                resultBox.classList.remove('d-none', 'alert-success', 'alert-danger');
+
+                if (res.ok) {
+                    const t = await res.json();
+                    resultBox.classList.add('alert-success');
+                    document.getElementById("statusTitle").innerText = "✅ VALID TICKET";
+                    document.getElementById("statusMsg").innerText = `${t.sourceStation} ➝ ${t.destinationStation} (₹${t.amount})`;
+                } else {
+                    resultBox.classList.add('alert-danger');
+                    document.getElementById("statusTitle").innerText = "❌ INVALID / FAKE";
+                    document.getElementById("statusMsg").innerText = "This ticket ID does not exist.";
+                }
+            } catch (e) { alert("Server Error"); }
+        }
+
+        async function addStation(e) {
+            e.preventDefault();
+            const name = document.getElementById("stName").value;
+            const dist = document.getElementById("stDist").value;
+
+            try {
+                const res = await fetch(`${API_URL}/stations`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: name, distanceFromStart: parseFloat(dist) })
+                });
+
+                if (res.ok) {
+                    alert("Station Added Successfully!");
+                    document.getElementById("stName").value = "";
+                    document.getElementById("stDist").value = "";
+                } else {
+                    alert("Failed to add station");
+                }
+            } catch (e) { console.error(e); }
+        }
+    </script>
+</body>
+
+</html>
