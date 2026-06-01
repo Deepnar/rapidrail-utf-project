@@ -10,13 +10,12 @@ if (!userId) {
 
 document.getElementById("welcomeUser").innerText = "Welcome, " + username;
 
-// --- NEW FUNCTION: Fetch Real User Balance ---
+// --- UPDATE BALANCE FROM DATABASE ---
 async function updateBalance() {
     try {
         const response = await fetch(`${API_URL}/users/${userId}`);
         if (response.ok) {
             const user = await response.json();
-            // Update the HTML with real database money
             document.getElementById("walletBalance").innerText = user.balance.toFixed(2);
         }
     } catch (error) {
@@ -24,37 +23,151 @@ async function updateBalance() {
     }
 }
 
-// --- NEW FUNCTION: Recharge Wallet ---
+// --- RAZORPAY PAYMENT MODAL ---
 async function rechargeWallet() {
-    const amountStr = prompt("Enter amount to add (₹):");
-    if (!amountStr) return; // User cancelled
+    // Show payment modal
+    const modal = new bootstrap.Modal(document.getElementById('paymentModal'));
+    modal.show();
+}
 
-    const amount = parseFloat(amountStr);
-    if (isNaN(amount) || amount <= 0) {
-        alert("Please enter a valid amount!");
+// Initialize payment form and preset buttons - CONSOLIDATED AT END
+
+
+// Handle payment form submission
+async function handlePaymentSubmit() {
+    const amountInput = document.getElementById('amountInput');
+    const amount = parseFloat(amountInput.value);
+
+    if (!amount || amount <= 0) {
+        showNotification("Please enter a valid amount", "danger");
         return;
     }
 
     try {
-        const response = await fetch(`${API_URL}/users/${userId}/recharge`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ amount: amount })
+        // Disable submit button
+        const submitBtn = document.querySelector('#paymentForm button[type="submit"]');
+        const originalText = submitBtn.textContent;
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Processing...";
+
+        // Step 1: Initiate Payment
+        const initiateResponse = await fetch(`${API_URL}/payments/initiate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                userId: parseInt(userId),
+                amount: amount
+            })
         });
 
-        if (response.ok) {
-            alert("Recharge Successful!");
-            updateBalance(); // Refresh the displayed number
-        } else {
-            alert("Recharge Failed.");
+        const initiateData = await initiateResponse.json();
+
+        if (!initiateData.success) {
+            throw new Error(initiateData.message || 'Failed to initiate payment');
         }
-    } catch (e) {
-        console.error(e);
-        alert("Server Error");
+
+        console.log('Payment initiated:', initiateData);
+
+        // Step 2: Open Razorpay Checkout
+        const options = {
+            key: initiateData.keyId,
+            amount: amount * 100,
+            currency: 'INR',
+            name: 'RapidRail',
+            description: `Add ₹${amount} to your vault`,
+            order_id: initiateData.orderId,
+            handler: function (response) {
+                handlePaymentSuccess(response, amount);
+            },
+            prefill: {
+                email: '',
+                contact: ''
+            },
+            theme: {
+                color: '#0d6efd'
+            },
+            modal: {
+                ondismiss: function () {
+                    showNotification('Payment cancelled', 'info');
+                    submitBtn.disabled = false;
+                    submitBtn.textContent = originalText;
+                }
+            }
+        };
+
+        const razorpay = new Razorpay(options);
+        razorpay.open();
+
+    } catch (error) {
+        console.error('Error:', error);
+        showNotification(error.message || 'Failed to process payment', 'danger');
+        const submitBtn = document.querySelector('#paymentForm button[type="submit"]');
+        submitBtn.disabled = false;
+        submitBtn.textContent = originalText;
     }
 }
 
+// Handle successful payment
+async function handlePaymentSuccess(response, amount) {
+    try {
+        console.log('Payment response:', response);
+
+        // Step 3: Verify payment on backend
+        const verifyResponse = await fetch(`${API_URL}/payments/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                orderId: response.razorpay_order_id,
+                paymentId: response.razorpay_payment_id,
+                signature: response.razorpay_signature
+            })
+        });
+
+        const verifyData = await verifyResponse.json();
+
+        if (verifyData.success) {
+            showNotification(`✓ Payment successful! ₹${amount} added to your vault`, 'success');
+
+            // Close modal
+            const modal = bootstrap.Modal.getInstance(document.getElementById('paymentModal'));
+            if (modal) modal.hide();
+
+            // Reset form
+            document.getElementById('paymentForm').reset();
+            document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
+
+            // Update balance
+            updateBalance();
+
+        } else {
+            throw new Error(verifyData.message || 'Payment verification failed');
+        }
+
+    } catch (error) {
+        console.error('Verification error:', error);
+        showNotification('Payment completed but verification failed. Contact support.', 'warning');
+    }
+}
+
+// Show notification
+function showNotification(message, type = 'info') {
+    const alertDiv = document.createElement('div');
+    alertDiv.className = `alert alert-${type} alert-notification`;
+    alertDiv.innerHTML = `
+        <div class="d-flex justify-content-between align-items-center">
+            <span>${message}</span>
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+    `;
+    document.body.appendChild(alertDiv);
+
+    setTimeout(() => {
+        alertDiv.remove();
+    }, 5000);
+}
+
 // 3. Load Stations
+
 async function loadStations() {
     try {
         const response = await fetch(`${API_URL}/stations`);
@@ -80,8 +193,8 @@ async function loadStations() {
     }
 }
 
-// 4. Handle Booking
-document.getElementById("bookingForm").addEventListener("submit", async function (e) {
+// 4. Handle Booking Function
+async function handleBookingSubmit(e) {
     e.preventDefault();
 
     const sourceId = document.getElementById("sourceSelect").value;
@@ -131,7 +244,7 @@ document.getElementById("bookingForm").addEventListener("submit", async function
     } catch (error) {
         console.error("Error:", error);
     }
-});
+}
 
 // 5. Logout
 function logout() {
@@ -213,7 +326,47 @@ async function showQrModal(ticketId) {
     }
 }
 
-// --- INITIALIZE PAGE ---
-loadStations();
-updateBalance(); // Fetch real money on load
-loadHistory();
+// --- CONSOLIDATED INITIALIZATION ---
+document.addEventListener('DOMContentLoaded', function () {
+    // 1. Load page data
+    loadStations();
+    updateBalance();
+    loadHistory();
+
+    // 2. Attach preset button listeners
+    const presetBtns = document.querySelectorAll('.preset-btn');
+    const amountInput = document.getElementById('amountInput');
+    const paymentForm = document.getElementById('paymentForm');
+
+    if (presetBtns.length > 0 && paymentForm) {
+        // Preset button clicks
+        presetBtns.forEach(btn => {
+            btn.addEventListener('click', function (e) {
+                e.preventDefault();
+                const amount = this.getAttribute('data-amount');
+                amountInput.value = amount;
+
+                // Update active state
+                presetBtns.forEach(b => b.classList.remove('active'));
+                this.classList.add('active');
+            });
+        });
+
+        // Remove active state when user manually types
+        amountInput.addEventListener('input', function () {
+            presetBtns.forEach(b => b.classList.remove('active'));
+        });
+
+        // Payment form submission
+        paymentForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            handlePaymentSubmit();
+        });
+    }
+
+    // 3. Attach booking form listener
+    const bookingForm = document.getElementById("bookingForm");
+    if (bookingForm) {
+        bookingForm.addEventListener("submit", handleBookingSubmit);
+    }
+});
