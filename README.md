@@ -2,9 +2,12 @@
 
 ## 📋 Project Overview
 
-**RapidRail** is a comprehensive railway ticketing and management platform designed for the Mumbai suburban railway network. This full-stack web application enables users to seamlessly book train tickets, manage their digital wallets, and access e-tickets with QR codes. The system also includes an administrative dashboard for staff management and ticket validation, making it an end-to-end solution for modern railway operations.
+**RapidRail** is a comprehensive railway ticketing and management platform designed for the Mumbai suburban railway network. This full-stack web application enables users to seamlessly book train tickets, manage their digital wallets (now backed by a **Razorpay demo / test-mode** integration), and access e-tickets with QR codes. The system also includes an administrative dashboard for staff management and ticket validation, making it an end-to-end solution for modern railway operations.
 
-The platform integrates a robust backend architecture built with Spring Boot and JPA, coupled with a responsive frontend utilizing HTML5, CSS3, Bootstrap 5, and vanilla JavaScript. It features real-time balance management, dynamic price calculation based on distance, QR code generation for e-tickets, and admin access control.
+> ⚠️ **Payment gateway status: DEMO / ACADEMIC PROJECT**
+> The Razorpay integration is wired end-to-end on the **Razorpay test mode** (keys prefixed `rzp_test_`) and is intended as a **student / demo build**, not a live, production-ready payment system. The checkout opens, signatures are verified, and the wallet is credited — but every transaction is a sandbox transaction using Razorpay's test keys and test card / UPI credentials. Before going live you would need to swap in real `rzp_live_` keys, add a webhook handler, and harden the auth layer.
+
+The platform integrates a robust backend architecture built with Spring Boot and JPA, coupled with a responsive frontend utilizing HTML5, CSS3, Bootstrap 5, and vanilla JavaScript. It features real-time balance management, dynamic price calculation based on distance, QR code generation for e-tickets, secure Razorpay payment integration (test mode) for wallet top-ups, and admin access control.
 
 ---
 
@@ -16,9 +19,11 @@ The platform integrates a robust backend architecture built with Spring Boot and
 - **Database**: MySQL Server
 - **ORM**: Spring Data JPA with Hibernate
 - **Web Framework**: Spring Web (REST API)
+- **Payment Gateway**: Razorpay Java SDK (`com.razorpay:razorpay-java`)
 - **QR Code Generation**: ZXing (Zebra Crossing) Library 3.5.1
   - `com.google.zxing:core` - QR code encoding
   - `com.google.zxing:javase` - Java SE utilities for QR generation
+- **Cryptography**: Apache Commons Codec (HMAC-SHA-256 for Razorpay signature verification)
 
 ### Frontend
 - **Markup**: HTML5
@@ -26,6 +31,7 @@ The platform integrates a robust backend architecture built with Spring Boot and
 - **Framework**: Bootstrap 5.3.0
 - **Font**: Google Fonts (Poppins)
 - **Scripting**: Vanilla JavaScript (ES6+)
+- **Payment Modal**: Custom Razorpay-integrated checkout (via `https://checkout.razorpay.com/v1/checkout.js`)
 - **Icons/Assets**: Unicode Emoji, Custom Images
 
 ### Database
@@ -46,7 +52,8 @@ RapidRail follows a three-tier architecture with clear separation of concerns:
 │                    Frontend Layer                        │
 │  (HTML5 Pages + CSS + JavaScript)                       │
 │  - index.html (Login)                                   │
-│  - dashboard.html (Booking & Wallet)                    │
+│  - dashboard.html (Booking + Wallet + Razorpay Modal)   │
+│  - vault.html (Razorpay Add Money Page)                 │
 │  - ticket.html (E-Ticket Display)                       │
 │  - admin.html (Admin Panel)                             │
 └────────────────────┬────────────────────────────────────┘
@@ -59,18 +66,21 @@ RapidRail follows a three-tier architecture with clear separation of concerns:
 │  │  - UserController                               │   │
 │  │  - TicketController                             │   │
 │  │  - StationController                            │   │
+│  │  - PaymentController  (Razorpay)                │   │
 │  └──────────────────┬───────────────────────────────┘   │
 │  ┌──────────────────▼───────────────────────────────┐   │
 │  │  Services (Business Logic)                       │   │
 │  │  - AuthService                                  │   │
 │  │  - BookingService                               │   │
 │  │  - QrService                                    │   │
+│  │  - PaymentService  (Razorpay SDK integration)   │   │
 │  └──────────────────┬───────────────────────────────┘   │
 │  ┌──────────────────▼───────────────────────────────┐   │
 │  │  Repositories (Data Access - JPA)               │   │
 │  │  - UserRepository                               │   │
 │  │  - TicketRepository                             │   │
 │  │  - StationRepository                            │   │
+│  │  - PaymentRepository                            │   │
 │  └──────────────────┬───────────────────────────────┘   │
 └────────────────────┬────────────────────────────────────┘
                      │ JDBC
@@ -79,6 +89,17 @@ RapidRail follows a three-tier architecture with clear separation of concerns:
 │  - users table                                          │
 │  - stations table                                       │
 │  - tickets table                                        │
+│  - payments table  (Razorpay transactions)              │
+└─────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────┐
+│          External Integration (Razorpay)                 │
+│  ┌──────────────────────────────────────────────────┐   │
+│  │  Razorpay REST API                              │   │
+│  │  - Orders.create  (server-side)                 │   │
+│  │  - Checkout.js  (browser-side)                  │   │
+│  │  - HMAC-SHA-256 signature verification          │   │
+│  └──────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -89,6 +110,7 @@ RapidRail follows a three-tier architecture with clear separation of concerns:
 4. **Database Query**: JPA/Hibernate generates SQL
 5. **Response**: Data returned as JSON to frontend
 6. **UI Update**: JavaScript updates DOM with response data
+7. **Razorpay Flow**: For wallet recharges, the backend creates an order via Razorpay API, returns the order ID to the frontend, which opens the Razorpay checkout. Verification is performed server-side using HMAC-SHA-256.
 
 ---
 
@@ -115,29 +137,35 @@ rapidrail/
 │   │   │   │   ├── AuthController.java       # Authentication Endpoints (Register, Login)
 │   │   │   │   ├── UserController.java       # User Management (Balance, Recharge)
 │   │   │   │   ├── TicketController.java     # Ticket Operations (Book, Validate, History)
-│   │   │   │   └── StationController.java    # Station Management (CRUD)
+│   │   │   │   ├── StationController.java    # Station Management (CRUD)
+│   │   │   │   └── PaymentController.java    # Razorpay Payment Endpoints
 │   │   │   │
 │   │   │   ├── entity/
 │   │   │   │   ├── User.java                 # User Entity (JPA)
 │   │   │   │   ├── Ticket.java               # Ticket Entity (JPA)
-│   │   │   │   └── Station.java              # Station Entity (JPA)
+│   │   │   │   ├── Station.java              # Station Entity (JPA)
+│   │   │   │   └── Payment.java              # Payment Entity (Razorpay fields)
 │   │   │   │
 │   │   │   ├── repository/
 │   │   │   │   ├── UserRepository.java       # User Data Access Layer
 │   │   │   │   ├── TicketRepository.java     # Ticket Data Access Layer
-│   │   │   │   └── StationRepository.java    # Station Data Access Layer
+│   │   │   │   ├── StationRepository.java    # Station Data Access Layer
+│   │   │   │   └── PaymentRepository.java    # Payment Data Access Layer
 │   │   │   │
 │   │   │   └── service/
 │   │   │       ├── AuthService.java          # Authentication Business Logic
 │   │   │       ├── BookingService.java       # Ticket Booking & Price Calculation
-│   │   │       └── QrService.java            # QR Code Generation
+│   │   │       ├── QrService.java            # QR Code Generation
+│   │   │       └── PaymentService.java       # Razorpay Order + Signature Verification
 │   │   │
 │   │   └── resources/
-│   │       ├── application.properties        # Configuration (Database, JPA Settings)
+│   │       ├── application.properties        # Configuration (Database, JPA, Razorpay)
+│   │       ├── application-local.properties  # Local dev secrets (NOT in VCS)
 │   │       │
 │   │       ├── static/
 │   │       │   ├── index.html                # Login & Registration Page
-│   │       │   ├── dashboard.html            # Main User Dashboard (Booking & Wallet)
+│   │       │   ├── dashboard.html            # Main User Dashboard (Booking + Wallet + Razorpay)
+│   │       │   ├── vault.html                # Razorpay Add-Money Page
 │   │       │   ├── ticket.html               # E-Ticket Display Page
 │   │       │   ├── admin.html                # Admin Control Panel
 │   │       │   │
@@ -146,7 +174,8 @@ rapidrail/
 │   │       │   │
 │   │       │   ├── js/
 │   │       │   │   ├── auth.js               # Login/Register Logic
-│   │       │   │   ├── booking.js            # Ticket Booking & Station Loading
+│   │       │   │   ├── booking.js            # Ticket Booking + Razorpay Checkout
+│   │       │   │   ├── payment.js            # Razorpay Modal + Order/Verify Handlers
 │   │       │   │   └── admin.js              # Admin Panel Functions & PIN Verification
 │   │       │   │
 │   │       │   └── images/                   # Image Assets (if any)
@@ -184,24 +213,25 @@ rapidrail/
 └─────────────────────┘
          │
          │ 1:N
-         │
-         ▼
-┌─────────────────────┐
-│      TICKETS        │
-├─────────────────────┤
-│ TICKET_ID (PK)     │
-│ USER_ID (FK)       │
-│ SOURCE_STATION     │
-│ DEST_STATION       │
-│ AMOUNT (₹)         │
-│ BOOKING_TIME       │
-│ IS_ACTIVE          │
-└─────────────────────┘
-         │
-         │ References
-         │
-         ▼
-┌─────────────────────┐
+         ├──────────────────────────────┐
+         │                              │
+         ▼                              ▼
+┌─────────────────────┐      ┌─────────────────────┐
+│      TICKETS        │      │      PAYMENTS       │
+├─────────────────────┤      ├─────────────────────┤
+│ TICKET_ID (PK)     │      │ ID (PK, AUTO)       │
+│ USER_ID (FK)       │      │ USER_ID (FK)        │
+│ SOURCE_STATION     │      │ AMOUNT (₹)          │
+│ DEST_STATION       │      │ RAZORPAY_ORDER_ID   │
+│ AMOUNT (₹)         │      │ RAZORPAY_PAYMENT_ID │
+│ BOOKING_TIME       │      │ RAZORPAY_SIGNATURE  │
+│ IS_ACTIVE          │      │ STATUS              │
+└─────────────────────┘      │  (PENDING/COMPLETED│
+         │                  │   /FAILED/CANCELLED)│
+         │ References       │ CREATED_AT          │
+         │                  │ UPDATED_AT          │
+         ▼                  │ FAILURE_REASON      │
+┌─────────────────────┐      └─────────────────────┘
 │     STATIONS        │
 ├─────────────────────┤
 │ ID (PK, AUTO)      │
@@ -231,7 +261,7 @@ CREATE TABLE users (
 **Key Features**:
 - Each user gets ₹500 sign-up bonus upon registration
 - Balance is used for ticket bookings
-- Users can recharge their wallet at any time
+- Users can top up their wallet via Razorpay (test mode)
 
 #### **STATIONS TABLE**
 ```sql
@@ -279,6 +309,40 @@ CREATE TABLE tickets (
 - Stores both sender and destination information
 - Transaction timestamp for audit trail
 - Active flag for TTE validation
+
+#### **PAYMENTS TABLE** (Razorpay)
+```sql
+CREATE TABLE payments (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    amount DOUBLE NOT NULL,
+    razorpay_order_id VARCHAR(255) NOT NULL UNIQUE,
+    razorpay_payment_id VARCHAR(255),
+    razorpay_signature VARCHAR(255),
+    status VARCHAR(255) NOT NULL,        -- PENDING / COMPLETED / FAILED / CANCELLED
+    failure_reason VARCHAR(255),
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME
+);
+```
+| Column | Type | Constraints | Purpose |
+|--------|------|-------------|---------|
+| `id` | BIGINT | PRIMARY KEY, AUTO_INCREMENT | Internal payment record id |
+| `user_id` | BIGINT | NOT NULL, FK → users.id | User who initiated the top-up |
+| `amount` | DOUBLE | NOT NULL | Top-up amount in INR |
+| `razorpay_order_id` | VARCHAR(255) | NOT NULL, UNIQUE | Order ID returned by Razorpay |
+| `razorpay_payment_id` | VARCHAR(255) | nullable | Payment ID once Razorpay completes the charge |
+| `razorpay_signature` | VARCHAR(255) | nullable | HMAC-SHA-256 signature returned by Razorpay |
+| `status` | VARCHAR(255) | NOT NULL | One of `PENDING`, `COMPLETED`, `FAILED`, `CANCELLED` |
+| `failure_reason` | VARCHAR(255) | nullable | Reason string for failed/cancelled payments |
+| `created_at` | DATETIME | NOT NULL | When the order was created |
+| `updated_at` | DATETIME | nullable | When the payment record was last modified |
+
+**Key Features**:
+- Created with status `PENDING` when an order is created on Razorpay
+- Moves to `COMPLETED` only after server-side HMAC-SHA-256 signature verification
+- Moves to `FAILED` if signature fails or the user cancels / payment fails
+- Triggers a balance update on the users table only when status flips to `COMPLETED`
 
 ---
 
@@ -360,13 +424,9 @@ GET /api/users/{id}
     "balance": 450.0
 }
 ```
-**Response** (404 Not Found):
-```
-(Empty)
-```
 **Use Case**: Fetch real-time balance for wallet display
 
-#### **Recharge Wallet**
+#### **Recharge Wallet** *(legacy / direct top-up)*
 ```http
 POST /api/users/{id}/recharge
 Content-Type: application/json
@@ -384,14 +444,7 @@ Content-Type: application/json
     "balance": 950.0
 }
 ```
-**Error Response** (400 Bad Request):
-```
-Invalid amount
-```
-**Validation**:
-- Amount must be > 0
-- User must exist (404 if not)
-- Returns updated user object
+**Note**: This is the legacy direct top-up endpoint. For real money flows, use the Razorpay endpoints under `/api/payments` (see section 5).
 
 ---
 
@@ -421,7 +474,7 @@ GET /api/stations
     }
 ]
 ```
-**Use Case**: 
+**Use Case**:
 - Frontend loads all stations to populate dropdown menus
 - Called on dashboard load to update booking form
 - Used to calculate ticket prices
@@ -564,11 +617,139 @@ GET /api/tickets/qr/{ticketId}
     "qrCode": "iVBORw0KGgoAAAANSUhEUgAAADIAAAAyCAIAAACRXR..."
 }
 ```
-**Response** (400 Bad Request):
-```
-Error generating QR
-```
 **Use Case**: Regenerate QR code if needed (e.g., if image fails to load)
+
+---
+
+### 5. Payment Endpoints (`/api/payments`) — Razorpay Integration
+
+This is the **recommended** way to add money to the wallet. The flow is:
+1. Frontend calls `/api/payments/initiate` → backend creates a Razorpay order and returns `orderId` + `keyId`.
+2. Frontend opens the Razorpay checkout widget with that order id.
+3. On success / failure, the frontend calls `/api/payments/verify` or `/api/payments/failure`.
+4. The backend verifies the Razorpay signature (HMAC-SHA-256) before crediting the user.
+
+#### **5.1 Initiate Payment** — Create Razorpay Order
+```http
+POST /api/payments/initiate
+Content-Type: application/json
+
+{
+    "userId": 1,
+    "amount": 500.0
+}
+```
+**Response** (200 OK):
+```json
+{
+    "success": true,
+    "orderId": "order_NpQfGd2b1XaBcD",
+    "paymentId": 12,
+    "amount": 500.0,
+    "keyId": "rzp_test_Sb6BCEyOzIK0Az"
+}
+```
+**Validation**:
+- `amount` must be > 0
+- A row is created in `payments` with status `PENDING`
+- The Razorpay `keyId` is returned so the frontend can open the checkout
+
+#### **5.2 Verify Payment** — Confirm and Credit Wallet
+```http
+POST /api/payments/verify
+Content-Type: application/json
+
+{
+    "orderId": "order_NpQfGd2b1XaBcD",
+    "paymentId": "pay_NpQhZJ2b1XaBcD",
+    "signature": "9ef4dffbfd84..."
+}
+```
+**Response** (200 OK):
+```json
+{
+    "success": true,
+    "message": "Payment completed successfully!",
+    "payment": {
+        "id": 12,
+        "orderId": "order_NpQfGd2b1XaBcD",
+        "amount": 500.0,
+        "status": "COMPLETED",
+        "userId": 1
+    }
+}
+```
+**Empty / invalid signature** → status is set to `FAILED` with a `Signature verification failed` reason and the user is **not** credited.
+
+#### **5.3 Report Payment Failure**
+```http
+POST /api/payments/failure
+Content-Type: application/json
+
+{
+    "orderId": "order_NpQfGd2b1XaBcD",
+    "failureReason": "User cancelled the payment"
+}
+```
+**Response** (200 OK):
+```json
+{
+    "success": true,
+    "message": "Payment failure recorded",
+    "payment": {
+        "id": 12,
+        "orderId": "order_NpQfGd2b1XaBcD",
+        "status": "FAILED",
+        "failureReason": "User cancelled the payment"
+    }
+}
+```
+The payment row is updated to `FAILED` with the supplied reason; the user balance is **not** changed.
+
+#### **5.4 Get Payment Status**
+```http
+GET /api/payments/status/{orderId}
+```
+**Response** (200 OK):
+```json
+{
+    "orderId": "order_NpQfGd2b1XaBcD",
+    "status": "COMPLETED"
+}
+```
+**Response** (404 Not Found): if the order id is unknown.
+
+#### **5.5 Get Payment History for User**
+```http
+GET /api/payments/history/{userId}
+```
+**Response** (200 OK):
+```json
+{
+    "success": true,
+    "userId": 1,
+    "payments": [
+        {
+            "id": 12,
+            "user": { "id": 1 },
+            "amount": 500.0,
+            "razorpayOrderId": "order_NpQfGd2b1XaBcD",
+            "razorpayPaymentId": "pay_NpQhZJ2b1XaBcD",
+            "razorpaySignature": "9ef4dffbfd84...",
+            "status": "COMPLETED",
+            "failureReason": null,
+            "createdAt": "2026-06-01T17:49:00",
+            "updatedAt": "2026-06-01T17:50:12"
+        }
+    ]
+}
+```
+
+#### **5.6 Get Payment by ID**
+```http
+GET /api/payments/{paymentId}
+```
+Currently a placeholder endpoint that returns a generic message — use `/status/{orderId}` or `/history/{userId}` for actual data.
 
 ---
 
@@ -583,11 +764,24 @@ Error generating QR
 ### 2. **Digital Wallet System**
 - Initial ₹500 sign-up bonus for new users
 - Real-time balance display
-- Wallet recharge functionality
-- Transaction logging (via booking records)
+- Two top-up paths:
+  - **Razorpay (recommended)** — `/api/payments` flow with real card / UPI / netbanking in test mode
+  - **Legacy direct top-up** — `POST /api/users/{id}/recharge` for internal testing
+- Transaction logging via the `payments` table (status, order id, payment id, signature)
 - Balance validation before ticket purchase
 
-### 3. **Intelligent Ticket Booking**
+### 3. **Razorpay Payment Integration (Test Mode / Demo)**
+> **Demo scope**: This is a learning / student project. The Razorpay flow is implemented on **Test Mode** (`rzp_test_...` keys shipped in `application-local.properties`). It demonstrates the full order → checkout → verify → credit loop, but no real money is moved. Anyone running the project can use it with Razorpay's documented test cards / UPI handles.
+- **Server-side order creation** via the Razorpay Java SDK
+- **Client-side checkout** using `https://checkout.razorpay.com/v1/checkout.js`
+- **Signature verification** (HMAC-SHA-256) using Apache Commons Codec
+- **Status lifecycle** for every payment: `PENDING → COMPLETED` / `FAILED` / `CANCELLED`
+- **Amounts in paise** on the wire (₹ × 100), stored as INR in MySQL
+- **Failure handling** — explicit `/failure` endpoint so cancelled / declined payments are recorded
+- **History** — every top-up is saved and surfaced via `/api/payments/history/{userId}`
+- **Test mode only** — keys live in `application-local.properties` (not in VCS); no live keys, no webhooks, no PCI scope, no real KYC account needed
+
+### 4. **Intelligent Ticket Booking**
 - **Dynamic Fare Calculation**: Based on actual distance between stations
   - Formula: `₹5/km` with minimum fare of `₹5`
   - Example: 10 km journey = ₹50
@@ -595,27 +789,27 @@ Error generating QR
 - **Atomic Transactions**: Balance deduction synchronized with ticket creation
 - Same-station booking prevention
 
-### 4. **QR Code E-Tickets**
+### 5. **QR Code E-Tickets**
 - **Automatic Generation**: QR code created for every ticket
 - **Data Encoding**: Encodes ticket ID in QR format
 - **Base64 Encoding**: Embedded directly in HTML img tags
 - **Regeneration**: Can request QR code for existing tickets
 - **Scanning**: Compatible with standard QR code readers/mobile apps
 
-### 5. **Admin Dashboard**
+### 6. **Admin Dashboard**
 - **PIN-Protected Access**: Security overlay with PIN authentication
 - **Station Management**: Add/edit stations (distance and name)
 - **Ticket Validation**: Scan and verify tickets (TTE functionality)
 - **User Management**: View user details and booking history
 - **Real-time Updates**: Live data display
 
-### 6. **Responsive Design**
+### 7. **Responsive Design**
 - **Bootstrap 5**: Mobile-first CSS framework
 - **Adaptive Layout**: Works on desktop, tablet, mobile
 - **Touch-Friendly**: Large buttons and inputs
 - **Glass Morphism Effects**: Modern UI with gradients and shadows
 
-### 7. **Booking History**
+### 8. **Booking History**
 - Complete record of all user transactions
 - Sortable by date
 - Includes fare, stations, timestamp
@@ -665,7 +859,7 @@ Error generating QR
 ### Page 2: **dashboard.html** - User Dashboard & Booking
 **Location**: `src/main/resources/static/dashboard.html`
 
-**Purpose**: Main user interface for booking and wallet management
+**Purpose**: Main user interface for booking tickets and managing the wallet
 
 **Components**:
 
@@ -677,49 +871,53 @@ Error generating QR
 2. **Wallet Card**
    - Gradient background (blue theme)
    - Real balance display (fetched from DB)
-   - Add Money button (triggers recharge modal/prompt)
+   - Add Money button (opens the Razorpay modal)
    - Last updated information
 
-3. **Booking Panel**
+3. **Razorpay Add-Money Modal** (inline in dashboard.html)
+   - Amount-preset buttons (₹100, ₹200, ₹500, ₹1000, ₹2000, ₹5000)
+   - Custom-amount input
+   - Submit triggers `POST /api/payments/initiate` → opens Razorpay checkout
+   - On success: hits `/api/payments/verify` and refreshes the wallet
+   - On failure / dismiss: hits `/api/payments/failure` and shows a toast
+
+4. **Booking Panel**
    - Source Station dropdown (populated from API)
    - Destination Station dropdown (populated from API)
    - Book Ticket button
    - Form validation
 
-4. **Ticket Result Section**
+5. **Ticket Result Section**
    - Displays after successful booking
-   - Shows ticket details:
-     - Ticket ID
-     - Source/Destination
-     - Amount charged
-     - Booking timestamp
-   - Large QR code image (150x150px)
-   - Download/Print ticket button
+   - Shows ticket details, large QR code (150x150px), and Print/Download button
 
-5. **Booking History Section**
+6. **Booking History Section**
    - Table of all past tickets
    - Columns: Date, From, To, Amount, Status
    - Viewable QR codes
-   - Sorting options
 
-**Features**:
-- Auto-load user balance on page load
-- Fetch all stations
-- Real-time balance update after booking/recharge
-- Form validation (same station check)
-- Error handling with user-friendly messages
-
-**JavaScript** (`js/booking.js`):
-- Session validation (redirect if not logged in)
-- `updateBalance()` - Fetch and display wallet
-- `rechargeWallet()` - Prompt for amount, call API
-- `loadStations()` - Populate dropdowns
-- Booking form submission handler
-- QR code display handling
+**JavaScript**:
+- `js/booking.js` — session validation, balance, stations, booking flow
+- `js/payment.js` — Razorpay modal, `/initiate` → checkout → `/verify` (or `/failure`) lifecycle
 
 ---
 
-### Page 3: **ticket.html** - E-Ticket Display
+### Page 3: **vault.html** - Standalone Razorpay Add-Money Page
+**Location**: `src/main/resources/static/vault.html`
+
+**Purpose**: A dedicated, full-page Razorpay top-up flow — useful for deep links or when the user is bounced from the dashboard modal.
+
+**Sections**:
+- Header with branding and current balance
+- Amount input with preset chips
+- Pay button → calls `/api/payments/initiate` → opens Razorpay checkout
+- Payment history table (most recent top-ups, fetched from `/api/payments/history/{userId}`)
+
+**JavaScript**: shares `js/payment.js` with the dashboard so the modal-based and standalone flows behave identically.
+
+---
+
+### Page 4: **ticket.html** - E-Ticket Display
 **Location**: `src/main/resources/static/ticket.html`
 
 **Purpose**: Printable/shareable e-ticket view
@@ -727,12 +925,7 @@ Error generating QR
 **Design**: Mimics physical train ticket
 - Perforated edges (CSS background pattern)
 - Header with railway branding
-- Main sections:
-  - Route information (From → To)
-  - Passenger details (Name, ID)
-  - Fare information
-  - Booking timestamp
-  - Large QR code
+- Main sections: Route, Passenger details, Fare, Booking timestamp, Large QR code
 - Print-friendly styling
 
 **Features**:
@@ -742,7 +935,7 @@ Error generating QR
 
 ---
 
-### Page 4: **admin.html** - Admin Control Panel
+### Page 5: **admin.html** - Admin Control Panel
 **Location**: `src/main/resources/static/admin.html`
 
 **Purpose**: Administrative management interface
@@ -763,52 +956,16 @@ Error generating QR
    - System Settings
    - Logout
 
-2. **Manage Stations Section**
-   - Form to add new station
-   - Station name input
-   - Distance from Churchgate
-   - Add button
-   - List all existing stations
-   - Edit/Delete options
-
-3. **Ticket Validation Section**
-   - Search bar for ticket ID
-   - Input for ticket ID (or QR scan)
-   - Display validated ticket details:
-     - User info
-     - Route
-     - Amount
-     - Status
-   - Approve/Reject functionality
-
-4. **User Management Section**
-   - View all users
-   - Search by username/ID
-   - Display user details:
-     - Username
-     - Account balance
-     - Total tickets booked
-     - Last booking date
-   - Quick actions (reset balance, deactivate)
-
-5. **System Statistics**
-   - Total users
-   - Total tickets issued
-   - Total revenue (₹)
-   - Active sessions
-   - Daily/weekly/monthly charts
-
-**Security**:
-- PIN verification on load
-- Blurred content until PIN entered
-- Session timeout
+2. **Manage Stations Section** — add new stations via `/api/stations`
+3. **Ticket Validation Section** — search/validate via `/api/tickets/validate/{id}`
+4. **User Management Section** — view all users, balances, and booking history
+5. **System Statistics** — total users, tickets, revenue
 
 **JavaScript** (`js/admin.js`):
 - `checkPin()` - Validates PIN against hardcoded/backend value
 - `addStation()` - POST request to `/api/stations`
 - `validateTicket()` - GET request to `/api/tickets/validate/{id}`
 - `searchUser()` - Query user endpoint
-- Chart rendering (if charting library included)
 
 ---
 
@@ -837,7 +994,7 @@ Error generating QR
 - Card layouts (shadow, border-radius)
 - Form inputs (focus states, validation)
 - Navigation bar (sticky positioning)
-- Modals/overlays
+- Modals/overlays (including the Razorpay-modal wrapper)
 - Responsive grid
 - Animations (fade-in, slide-in, hover effects)
 
@@ -849,21 +1006,17 @@ Error generating QR
 - **Java 21** or higher
 - **Maven 3.x**
 - **MySQL Server 8.0+**
+- **Razorpay account** (test keys are sufficient for development)
 - **Git** (optional, for version control)
 - **Web Browser** (Chrome, Firefox, Safari, Edge)
 
 ### Step 1: Clone/Download Project
 ```bash
-# Clone from repository (if available)
 git clone https://github.com/your-repo/rapidrail.git
 cd rapidrail
-
-# OR extract from ZIP file
 ```
 
 ### Step 2: Configure Database
-
-**Create MySQL Database**:
 ```bash
 # Open MySQL command line
 mysql -u root -p
@@ -877,26 +1030,39 @@ GRANT ALL PRIVILEGES ON rapidrail.* TO 'rapidrail_user'@'localhost';
 FLUSH PRIVILEGES;
 ```
 
-### Step 3: Update Database Configuration
+### Step 3: Configure Secrets
 
-Edit `src/main/resources/application.properties`:
+The app reads DB and Razorpay credentials from environment variables; `application-local.properties` is a convenience for local dev.
 
-```properties
-# Database Connection
-spring.datasource.url=jdbc:mysql://localhost:3306/rapidrail?useSSL=false&allowPublicKeyRetrieval=true
-spring.datasource.username=root              # Change if using local DB user
-spring.datasource.password=_deep0618         # Your MySQL password
-
-# JPA/Hibernate
-spring.jpa.hibernate.ddl-auto=update
-spring.jpa.show-sql=true
-spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.MySQLDialect
+**Set environment variables:**
+```bash
+export DB_USERNAME=root
+export DB_PASSWORD=_deep0618
+export RAZORPAY_KEY_ID=rzp_test_xxxxxxxx
+export RAZORPAY_KEY_SECRET=xxxxxxxxxxxxxxxx
 ```
 
-**Important**: Keep credentials secure. Consider using environment variables for production.
+**Or** create `src/main/resources/application-local.properties` (already in the repo with the local dev keys — do **not** commit real keys):
+```properties
+DB_USERNAME=root
+DB_PASSWORD=_deep0618
+RAZORPAY_KEY_ID=rzp_test_Sb6BCEyOzIK0Az
+RAZORPAY_KEY_SECRET=ADO9crdb9xKf2XE2io1sGwsc
+```
 
-### Step 4: Build Project
+Spring picks the profile up automatically when started with `-Dspring.profiles.active=local`.
 
+### Step 4: Get Razorpay Test Keys
+1. Sign up at [https://dashboard.razorpay.com](https://dashboard.razorpay.com)
+2. Switch to **Test Mode** (top-left in the dashboard)
+3. Go to **Settings → API Keys → Generate Test Key**
+4. Copy the `Key ID` (`rzp_test_...`) and `Key Secret` into the env vars / `application-local.properties`
+
+Test card numbers and UPI IDs you can use inside the checkout:
+- Card: `4111 1111 1111 1111`, any future expiry, any CVV
+- UPI: `success@razorpay` (success) / `failure@razorpay` (decline)
+
+### Step 5: Build Project
 ```bash
 # Using Maven Wrapper (no Maven installation needed)
 ./mvnw clean compile        # Linux/Mac
@@ -906,8 +1072,7 @@ mvnw.cmd clean compile      # Windows
 mvn clean compile
 ```
 
-### Step 5: Run Application
-
+### Step 6: Run Application
 ```bash
 # Using Maven
 ./mvnw spring-boot:run      # Linux/Mac
@@ -932,7 +1097,7 @@ java -jar target/rapidrail-0.0.1-SNAPSHOT.jar
 2026-04-07T14:00:02.000+05:30 INFO ... RapidrailApplication : Started RapidrailApplication in 2.345 seconds
 ```
 
-### Step 6: Access Application
+### Step 7: Access Application
 
 Open browser and navigate to:
 ```
@@ -942,6 +1107,7 @@ http://localhost:8080
 **Pages**:
 - Login: `http://localhost:8080/index.html`
 - Dashboard: `http://localhost:8080/dashboard.html`
+- Add Money (Razorpay): `http://localhost:8080/vault.html`
 - Ticket: `http://localhost:8080/ticket.html`
 - Admin: `http://localhost:8080/admin.html`
 
@@ -958,19 +1124,22 @@ http://localhost:8080
 4. Click "Register"
 5. Redirected to dashboard with ₹500 credit
 
-#### 2. Book a Ticket
+#### 2. Top Up Wallet (Razorpay)
+1. On the dashboard, click **"Add Money"** on the wallet card
+   *or* open `http://localhost:8080/vault.html`
+2. Pick a preset amount (₹100 / ₹200 / ₹500 / ₹1000 / ₹2000 / ₹5000) or enter a custom amount
+3. Click **"Pay with Razorpay"** — the backend creates an order, the Razorpay checkout opens
+4. In test mode, use card `4111 1111 1111 1111` or UPI `success@razorpay`
+5. On success, the backend verifies the HMAC signature, marks the payment `COMPLETED`, and credits your wallet
+6. On failure / cancellation, the backend records the payment as `FAILED` and the balance is unchanged
+
+#### 3. Book a Ticket
 1. Select Source Station from dropdown
 2. Select Destination Station
 3. Confirm same station not selected
 4. Click "Book Ticket"
 5. System calculates fare and deducts from wallet
 6. Receive ticket with QR code
-
-#### 3. Add Money to Wallet
-1. Click "+ Add Money" button on wallet card
-2. Enter amount (₹)
-3. Confirm
-4. Balance updates automatically
 
 #### 4. View Booking History
 1. Scroll to "My Bookings" section
@@ -994,10 +1163,9 @@ http://localhost:8080
 
 #### 2. Add New Station
 1. Go to "Manage Stations" section
-2. Enter station name (e.g., "Dadar")
-3. Enter distance from Churchgate (km)
-4. Click "Add Station"
-5. Station appears in all user dropdowns
+2. Enter station name + distance from Churchgate
+3. Click "Add Station"
+4. Station appears in all user dropdowns
 
 #### 3. Validate Tickets
 1. Go to "Validate Tickets" section
@@ -1006,14 +1174,7 @@ http://localhost:8080
 4. Verify passenger and route
 5. Approve or flag invalid tickets
 
-#### 4. View User Statistics
-1. Go to "User Management"
-2. View list of all registered users
-3. Check username, balance, booking count
-4. Search specific users
-5. View user booking history
-
-#### 5. Monitor System
+#### 4. Monitor System
 1. Dashboard shows real-time stats
 2. Total users, tickets issued, revenue
 3. Recent bookings and activities
@@ -1056,6 +1217,8 @@ INSERT INTO users (username, password, balance) VALUES
 - **Authentication**: Username/Password (plain text)
 - **Session**: Browser localStorage (client-side)
 - **Admin Access**: PIN-based (hardcoded)
+- **Payment Signatures**: HMAC-SHA-256 verified server-side using `RAZORPAY_KEY_SECRET`
+- **Secrets**: Read from environment variables or `application-local.properties` (not in VCS)
 
 ### Security Best Practices (for production)
 1. **Password Encryption**
@@ -1079,12 +1242,18 @@ INSERT INTO users (username, password, balance) VALUES
    - Input validation and sanitization
    - SQL injection prevention (already handled by JPA)
 
-5. **Admin Access**
+5. **Razorpay Hardening**
+   - Always verify the signature **server-side** before crediting the wallet (already done)
+   - Use a real `Key ID` / `Key Secret` pair bound to a verified Razorpay account before going live
+   - Switch to **Live Mode** keys only in production; never commit them
+   - Consider Razorpay webhooks for asynchronous payment events
+
+6. **Admin Access**
    - Move PIN to environment variables
    - Implement 2FA (Two-Factor Authentication)
    - Audit logging for admin actions
 
-6. **Data Protection**
+7. **Data Protection**
    - Encrypt sensitive data at rest
    - Use connection pooling
    - Implement data backup strategy
@@ -1118,6 +1287,8 @@ src/test/java/com/rapidrail/rapidrail/RapidrailApplicationTests.java
 - QR code generation
 - Station distance calculation
 - Admin PIN validation
+- Razorpay order creation and lifecycle transitions
+- HMAC-SHA-256 signature verification path
 
 ---
 
@@ -1134,7 +1305,7 @@ net start MySQL80
 # OR Linux/Mac
 sudo service mysql start
 
-# Verify credentials in application.properties
+# Verify credentials in application.properties / env vars
 ```
 
 ### Issue 2: "No such table: users"
@@ -1146,10 +1317,10 @@ sudo service mysql start
 spring.jpa.hibernate.ddl-auto=update
 
 # Restart application
-# Tables will be created automatically
+# Tables (users, stations, tickets, payments) will be created automatically
 ```
 
-### Issue 3: "Access denied for user 'root'@'localhost'"
+### Issue 3: "Access denied for user 'root'@localhost'"
 **Cause**: Wrong MySQL password
 
 **Solution**:
@@ -1157,7 +1328,7 @@ spring.jpa.hibernate.ddl-auto=update
 # Test MySQL connection
 mysql -u root -p
 
-# Update application.properties with correct password
+# Update DB_PASSWORD env var or application-local.properties
 ```
 
 ### Issue 4: "Port 8080 already in use"
@@ -1169,10 +1340,6 @@ mysql -u root -p
 server.port=8081
 
 # OR kill process using port 8080
-# Windows
-netstat -ano | findstr :8080
-taskkill /PID <PID> /F
-
 # Linux/Mac
 lsof -ti:8080 | xargs kill -9
 ```
@@ -1182,20 +1349,38 @@ lsof -ti:8080 | xargs kill -9
 
 **Solution**:
 ```bash
-# Ensure dependencies are downloaded
 ./mvnw dependency:resolve
-
-# Clear Maven cache
 rm -rf ~/.m2/repository/com/google/zxing
-
-# Re-run application
+./mvnw spring-boot:run
 ```
 
-### Issue 6: "CORS error when booking"
+### Issue 6: "Razorpay checkout doesn't open"
+**Cause**: Missing `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` env vars, or frontend can't reach `https://checkout.razorpay.com/v1/checkout.js`
+
+**Solution**:
+```bash
+# Verify env vars are set
+echo $RAZORPAY_KEY_ID
+echo $RAZORPAY_KEY_SECRET
+
+# Or run with the local profile
+./mvnw spring-boot:run -Dspring-boot.run.profiles=local
+
+# Check browser console for the exact error returned by /api/payments/initiate
+```
+
+### Issue 7: "Wallet credited but payment shows PENDING"
+**Cause**: The browser closed before `/api/payments/verify` was hit, or the network call failed
+
+**Solution**:
+- Refresh the wallet — the user balance is **only** updated when the backend successfully verifies the signature
+- Check the `payments` table for the row's `status`; if it stayed `PENDING`, the user can re-open the checkout for the same order id, or the row can be cleaned up manually
+
+### Issue 8: "CORS error when booking"
 **Cause**: Frontend and backend on different ports/domains
 
 **Solution**:
-- Ensure both are on localhost:8080
+- Ensure both are on `localhost:8080`
 - Add CORS configuration to backend if needed
 
 ---
@@ -1203,7 +1388,7 @@ rm -rf ~/.m2/repository/com/google/zxing
 ## 📈 Performance Optimization
 
 ### Database Optimization
-- Add indexes on frequently queried columns (username, userId)
+- Add indexes on frequently queried columns (`username`, `userId`, `razorpay_order_id`)
 - Implement pagination for large result sets
 - Use database connection pooling (HikariCP - default in Spring Boot)
 
@@ -1211,12 +1396,13 @@ rm -rf ~/.m2/repository/com/google/zxing
 - Implement caching for station list
 - Use DTOs to minimize data transfer
 - Optimize JPA queries with proper joins
+- Lazily initialize the Razorpay client (already done in `PaymentService.getRazorpayClient()`)
 
 ### Frontend Optimization
 - Cache API responses locally
 - Lazy load images
 - Minify CSS/JavaScript for production
-- Use CDN for libraries (Bootstrap, Poppins font)
+- Use CDN for libraries (Bootstrap, Poppins font, Razorpay checkout script)
 
 ---
 
@@ -1224,7 +1410,7 @@ rm -rf ~/.m2/repository/com/google/zxing
 
 ### Local Development
 ```bash
-./mvnw spring-boot:run
+./mvnw spring-boot:run -Dspring-boot.run.profiles=local
 ```
 
 ### Production Deployment
@@ -1234,11 +1420,13 @@ rm -rf ~/.m2/repository/com/google/zxing
 # Build JAR
 ./mvnw clean package
 
-# Deploy
+# Deploy with real Razorpay live keys
 java -Dspring.profiles.active=prod \
-     -Dspring.datasource.url=mysql://prod-db-host:3306/rapidrail \
+     -Dspring.datasource.url=jdbc:mysql://prod-db-host:3306/rapidrail \
      -Dspring.datasource.username=db_user \
      -Dspring.datasource.password=secure_password \
+     -DRAZORPAY_KEY_ID=rzp_live_xxxxxxxx \
+     -DRAZORPAY_KEY_SECRET=xxxxxxxxxxxxxxxx \
      -jar target/rapidrail-0.0.1-SNAPSHOT.jar
 ```
 
@@ -1255,6 +1443,8 @@ docker run -p 8080:8080 \
            -e SPRING_DATASOURCE_URL=jdbc:mysql://db-host:3306/rapidrail \
            -e SPRING_DATASOURCE_USERNAME=db_user \
            -e SPRING_DATASOURCE_PASSWORD=db_password \
+           -e RAZORPAY_KEY_ID=rzp_live_xxxxxxxx \
+           -e RAZORPAY_KEY_SECRET=xxxxxxxxxxxxxxxx \
            rapidrail:latest
 ```
 
@@ -1263,6 +1453,7 @@ docker run -p 8080:8080 \
 - Deploy JAR on compute instances (EC2, Compute Engine)
 - Enable auto-scaling for high traffic
 - Use CDN for static assets
+- Store Razorpay secrets in the platform's secret manager (AWS Secrets Manager, GCP Secret Manager, etc.)
 
 ---
 
@@ -1273,6 +1464,8 @@ docker run -p 8080:8080 \
 - ✅ Ticket booking with distance-based pricing
 - ✅ Digital wallet system
 - ✅ QR code generation
+- ✅ **Razorpay payment gateway integration — test mode / demo** (orders → checkout → HMAC-SHA-256 verification → wallet credit, using `rzp_test_` keys)
+- ✅ Payment history & failure handling
 - ✅ Admin dashboard
 - ✅ Ticket validation
 
@@ -1285,14 +1478,16 @@ docker run -p 8080:8080 \
 - [ ] Email notifications
 - [ ] Ticket cancellation with refunds
 - [ ] Trip history export (PDF)
+- [ ] Promote Razorpay from test mode to live mode (real `rzp_live_` keys + verified Razorpay business account)
+- [ ] Razorpay webhook handler for asynchronous payment events
 
 **v2.0** (Enhanced Features)
-- [ ] Real payment gateway integration (Razorpay, PayPal)
 - [ ] Round-trip bookings
 - [ ] Group/bulk bookings
 - [ ] Monthly passes
 - [ ] Seat selection
 - [ ] Real-time train tracking
+- [ ] Support for additional payment gateways (PayPal, Stripe) alongside Razorpay
 
 **v3.0** (Advanced Features)
 - [ ] Mobile app (iOS/Android)
@@ -1315,7 +1510,7 @@ docker run -p 8080:8080 \
 
 ### API Documentation
 - Swagger/OpenAPI (future version)
-- PostMan Collection: [Link to be added]
+- Postman Collection: [Link to be added]
 
 ### Developer Resources
 - Spring Boot Documentation: https://spring.io/projects/spring-boot
@@ -1323,6 +1518,8 @@ docker run -p 8080:8080 \
 - MySQL Documentation: https://dev.mysql.com/doc/
 - ZXing Library: https://github.com/zxing/zxing
 - Bootstrap 5: https://getbootstrap.com/
+- Razorpay Docs: https://razorpay.com/docs/
+- Razorpay Java SDK: https://github.com/razorpay/razorpay-java
 
 ### Contact
 - Email: support@rapidrail.com
@@ -1343,6 +1540,7 @@ This project is licensed under the MIT License. See LICENSE file for details.
 - **Backend**: Java/Spring Boot development
 - **Frontend**: HTML/CSS/JavaScript
 - **Database**: MySQL architecture
+- **Payments**: Razorpay integration
 - **Testing**: QA and bug reporting
 
 ---
@@ -1353,7 +1551,7 @@ This project is licensed under the MIT License. See LICENSE file for details.
 
 **Version**: 0.0.1-SNAPSHOT
 
-**Last Updated**: April 7, 2026
+**Last Updated**: August 2, 2026
 
 **Maintenance**: Actively maintained
 
@@ -1366,11 +1564,13 @@ This project is licensed under the MIT License. See LICENSE file for details.
 - Enable SQL logging to debug queries: `spring.jpa.show-sql=true`
 - Check browser console for JavaScript errors (F12)
 - Monitor network tab for API calls
+- For Razorpay, always start in **Test Mode** and use the test card / UPI listed in the setup section
 
 ### Performance Tips
 - Station list rarely changes - cache it
 - User balance changes often - fetch fresh from DB
 - QR codes are stateless - can be regenerated anytime
+- The Razorpay SDK client is lazily initialized and reused
 
 ---
 
